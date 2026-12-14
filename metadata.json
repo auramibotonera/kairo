@@ -1,0 +1,6 @@
+{
+  "name": "Kairo MCP",
+  "description": "Gestor de proyectos tipo Kanban conectado a Supabase Realtime, impulsado por un Agente de IA con herramientas MCP y control por voz.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
