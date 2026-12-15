@@ -56,35 +56,47 @@ export async function fetchSupabaseWorkspaceData(
   };
 }
 
+let activeRealtimeChannel: RealtimeChannel | null = null;
+const senderInstanceId = generateUuid();
+
 export function subscribeToSupabaseRealtime(
   supabase: SupabaseClient,
-  onSyncNeeded: () => void,
+  onSyncNeeded: (meta?: {source?: string; ts?: number}) => void,
   onStatusChange?: (status: 'connected' | 'connecting' | 'error') => void,
 ): () => void {
   onStatusChange?.('connecting');
 
   const channel: RealtimeChannel = supabase
-    .channel('kairo-workspace-realtime')
+    .channel('kairo-workspace-realtime', {
+      config: {
+        broadcast: {self: false},
+      },
+    })
     .on(
       'postgres_changes',
       {event: '*', schema: 'public', table: 'clients'},
-      () => onSyncNeeded(),
+      () => onSyncNeeded({source: 'postgres_changes'}),
     )
     .on(
       'postgres_changes',
       {event: '*', schema: 'public', table: 'projects'},
-      () => onSyncNeeded(),
+      () => onSyncNeeded({source: 'postgres_changes'}),
     )
     .on(
       'postgres_changes',
       {event: '*', schema: 'public', table: 'tasks'},
-      () => onSyncNeeded(),
+      () => onSyncNeeded({source: 'postgres_changes'}),
     )
     .on(
       'postgres_changes',
       {event: '*', schema: 'public', table: 'agent_logs'},
-      () => onSyncNeeded(),
+      () => onSyncNeeded({source: 'postgres_changes'}),
     )
+    .on('broadcast', {event: 'workspace_sync'}, ({payload}) => {
+      if (payload?.senderId !== senderInstanceId) {
+        onSyncNeeded({source: 'broadcast', ts: payload?.ts as number});
+      }
+    })
     .subscribe((status) => {
       if (status === 'SUBSCRIBED') {
         onStatusChange?.('connected');
@@ -97,9 +109,31 @@ export function subscribeToSupabaseRealtime(
       }
     });
 
+  activeRealtimeChannel = channel;
+
   return () => {
+    if (activeRealtimeChannel === channel) {
+      activeRealtimeChannel = null;
+    }
     void supabase.removeChannel(channel);
   };
+}
+
+export async function broadcastWorkspaceSync(reason: string): Promise<void> {
+  if (!activeRealtimeChannel) return;
+  try {
+    await activeRealtimeChannel.send({
+      type: 'broadcast',
+      event: 'workspace_sync',
+      payload: {
+        senderId: senderInstanceId,
+        reason,
+        ts: Date.now(),
+      },
+    });
+  } catch {
+    // Non-fatal if channel is reconnecting
+  }
 }
 
 export async function insertClientInSupabase(input: {
@@ -121,6 +155,31 @@ export async function insertClientInSupabase(input: {
     .single();
 
   if (error) throw new Error(error.message);
+  void broadcastWorkspaceSync('client_insert');
+  return data as Client;
+}
+
+export async function updateClientInSupabase(
+  clientId: string,
+  patch: {name?: string; company?: string; notes?: string},
+): Promise<Client> {
+  const supabase = getSupabaseClient();
+  if (!supabase) throw new Error('Supabase no configurado.');
+
+  const payload: Record<string, unknown> = {};
+  if (patch.name !== undefined) payload.name = patch.name.trim();
+  if (patch.company !== undefined) payload.company = patch.company.trim();
+  if (patch.notes !== undefined) payload.notes = patch.notes.trim();
+
+  const {data, error} = await supabase
+    .from('clients')
+    .update(payload)
+    .eq('id', clientId)
+    .select('*')
+    .single();
+
+  if (error) throw new Error(error.message);
+  void broadcastWorkspaceSync('client_update');
   return data as Client;
 }
 
@@ -145,6 +204,7 @@ export async function insertProjectInSupabase(input: {
     .single();
 
   if (error) throw new Error(error.message);
+  void broadcastWorkspaceSync('project_insert');
   return data as Project;
 }
 
@@ -168,6 +228,7 @@ export async function updateProjectInSupabase(
     .single();
 
   if (error) throw new Error(error.message);
+  void broadcastWorkspaceSync('project_update');
   return data as Project;
 }
 
@@ -199,6 +260,7 @@ export async function insertTaskInSupabase(input: {
     .single();
 
   if (error) throw new Error(error.message);
+  void broadcastWorkspaceSync('task_insert');
   return data as Task;
 }
 
@@ -234,6 +296,7 @@ export async function updateTaskInSupabase(
     .single();
 
   if (error) throw new Error(error.message);
+  void broadcastWorkspaceSync('task_update');
   return data as Task;
 }
 
@@ -243,6 +306,7 @@ export async function deleteTaskInSupabase(taskId: string): Promise<void> {
 
   const {error} = await supabase.from('tasks').delete().eq('id', taskId);
   if (error) throw new Error(error.message);
+  void broadcastWorkspaceSync('task_delete');
 }
 
 export async function insertAgentLogInSupabase(input: {
@@ -282,6 +346,7 @@ export async function insertAgentLogInSupabase(input: {
     };
   }
 
+  void broadcastWorkspaceSync('agent_log_insert');
   return data as AgentLog;
 }
 

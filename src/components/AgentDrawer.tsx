@@ -172,7 +172,7 @@ export function AgentDrawer({
         <div className="flex items-center gap-2">
           <Bot className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
           <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-            Asistente IA (MCP)
+            Aura (MCP)
           </h2>
         </div>
 
@@ -180,7 +180,7 @@ export function AgentDrawer({
           <button
             type="button"
             onClick={onStartLiveMode}
-            title="Iniciar conversación de voz continua (Gemini Live)"
+            title="Iniciar conversación de voz continua con Aura Live"
             className="inline-flex items-center gap-1 rounded-lg bg-indigo-50 px-2 py-1 text-[11px] font-medium text-indigo-700 transition-colors hover:bg-indigo-100 dark:bg-indigo-950/60 dark:text-indigo-300 dark:hover:bg-indigo-950"
           >
             <AudioLines className="h-3.5 w-3.5" />
@@ -270,12 +270,12 @@ export function AgentDrawer({
               <div className="space-y-4 py-4">
                 <div className="space-y-2.5">
                   <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    Control inteligente por texto o voz
+                    Aura · Control inteligente por texto o voz
                   </h3>
                   <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-                    El agente verifica el estado real del tablero antes de
-                    ejecutar cambios para evitar duplicados y mantener
-                    concordancia total.
+                    Aura verifica el estado real del tablero antes de ejecutar
+                    cambios. Di “Oye Aura” cuando actives el modo espera o
+                    “Es todo por ahora, Aura” para pausarla.
                   </p>
                   <button
                     type="button"
@@ -283,7 +283,7 @@ export function AgentDrawer({
                     className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-3.5 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-indigo-700"
                   >
                     <AudioLines className="h-4 w-4" />
-                    <span>Conversar por voz en vivo</span>
+                    <span>Hablar con Aura en vivo</span>
                   </button>
                 </div>
 

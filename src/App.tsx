@@ -17,8 +17,10 @@ import {KanbanBoard} from './components/KanbanBoard';
 import {AgentDrawer} from './components/AgentDrawer';
 import {VoiceControlBar} from './components/VoiceControlBar';
 import {LiveConversationView} from './components/LiveConversationView';
+import {VoiceProfileModal} from './components/VoiceProfileModal';
 import {AuthGate} from './components/AuthGate';
 import {
+  EditClientModal,
   NewClientModal,
   NewProjectModal,
   SupabaseConfigModal,
@@ -27,7 +29,14 @@ import {
 import {useMcpAgent} from './hooks/useMcpAgent';
 import {useVoiceControl} from './hooks/useVoiceControl';
 import {useGeminiLive} from './hooks/useGeminiLive';
-import type {ColumnStatus, Task} from './types/kanban';
+import {useWakeWord} from './hooks/useWakeWord';
+import {
+  getStoredVoiceProfile,
+  getVoiceLockEnabled,
+  setVoiceLockEnabled as persistVoiceLockEnabled,
+  type VoiceProfile,
+} from './lib/voiceProfile';
+import type {Client, ColumnStatus, Task} from './types/kanban';
 
 function WorkspaceShell() {
   const {
@@ -35,6 +44,7 @@ function WorkspaceShell() {
     realtimeStatus,
     authStatus,
     authUser,
+    isRefreshing,
     errorMessage,
     clients,
     projects,
@@ -70,6 +80,7 @@ function WorkspaceShell() {
   const [agentDrawerOpen, setAgentDrawerOpen] = useState(true);
   const [supabaseModalOpen, setSupabaseModalOpen] = useState(false);
   const [newClientModalOpen, setNewClientModalOpen] = useState(false);
+  const [editingClient, setEditingClient] = useState<Client | null>(null);
   const [newProjectModalOpen, setNewProjectModalOpen] = useState(false);
   const [taskModalState, setTaskModalState] = useState<{
     isOpen: boolean;
@@ -80,6 +91,20 @@ function WorkspaceShell() {
     task: null,
     defaultColumn: 'todo',
   });
+
+  const [standbyEnabled, setStandbyEnabled] = useState(false);
+  const [voiceProfileModalOpen, setVoiceProfileModalOpen] = useState(false);
+  const [voiceProfile, setVoiceProfile] = useState<VoiceProfile | null>(() =>
+    getStoredVoiceProfile(),
+  );
+  const [voiceLockEnabled, setVoiceLockEnabled] = useState<boolean>(() =>
+    getVoiceLockEnabled(),
+  );
+
+  const handleToggleVoiceLock = useCallback((next: boolean) => {
+    setVoiceLockEnabled(next);
+    persistVoiceLockEnabled(next);
+  }, []);
 
   const speakRef = React.useRef<(text: string) => void>(() => {});
   const handleAssistantReply = useCallback((replyText: string) => {
@@ -100,7 +125,11 @@ function WorkspaceShell() {
   const voice = useVoiceControl(handleVoiceTranscript);
   speakRef.current = voice.speak;
 
-  const geminiLive = useGeminiLive();
+  const geminiLive = useGeminiLive({
+    onPausedToStandby: () => {
+      setStandbyEnabled(true);
+    },
+  });
 
   const activeClient = clients.find((c) => c.id === activeClientId) ?? null;
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? null;
@@ -115,8 +144,36 @@ function WorkspaceShell() {
   const handleStartLive = useCallback(() => {
     voice.stopSpeaking();
     voice.stopListening();
-    void geminiLive.startSession();
+    void geminiLive.startSession({greetOnWake: false});
   }, [geminiLive, voice]);
+
+  const handleWakeToLive = useCallback(() => {
+    voice.stopSpeaking();
+    voice.stopListening();
+    void geminiLive.startSession({greetOnWake: true});
+  }, [geminiLive, voice]);
+
+  const handlePauseToStandby = useCallback(() => {
+    setStandbyEnabled(true);
+    geminiLive.stopSession();
+  }, [geminiLive]);
+
+  const handleEndLive = useCallback(() => {
+    setStandbyEnabled(false);
+    geminiLive.stopSession();
+  }, [geminiLive]);
+
+  const wakeWord = useWakeWord({
+    enabled:
+      isWorkspaceUnlocked &&
+      standbyEnabled &&
+      !voiceProfileModalOpen &&
+      !voice.isListening,
+    isLiveActive: geminiLive.isActive,
+    voiceLockEnabled,
+    voiceProfile,
+    onWakeDetected: handleWakeToLive,
+  });
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-white text-slate-900 dark:bg-slate-950 dark:text-slate-100">
@@ -229,6 +286,17 @@ function WorkspaceShell() {
                     ? 'Sincronizando...'
                     : 'Error de canal'}
               </span>
+              <button
+                type="button"
+                onClick={() => void refreshWorkspace()}
+                title="Refrescar tablero ahora"
+                aria-label="Refrescar tablero ahora"
+                className="rounded p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+              >
+                <RefreshCw
+                  className={`h-3 w-3 ${isRefreshing ? 'animate-spin' : ''}`}
+                />
+              </button>
             </div>
           )}
 
@@ -266,7 +334,7 @@ function WorkspaceShell() {
                 className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-medium text-indigo-700 transition-colors hover:bg-indigo-100 dark:border-indigo-800/70 dark:bg-indigo-950/50 dark:text-indigo-300 dark:hover:bg-indigo-950 whitespace-nowrap shrink-0"
               >
                 <AudioLines className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Modo Live</span>
+                <span className="hidden sm:inline">Aura Live</span>
               </button>
 
               <button
@@ -279,7 +347,7 @@ function WorkspaceShell() {
                 }`}
               >
                 <Bot className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Asistente IA</span>
+                <span className="hidden sm:inline">Aura</span>
               </button>
             </>
           )}
@@ -319,6 +387,7 @@ function WorkspaceShell() {
               isOpenMobile={mobileSidebarOpen}
               onCloseMobile={() => setMobileSidebarOpen(false)}
               onOpenNewClient={() => setNewClientModalOpen(true)}
+              onEditClient={(client) => setEditingClient(client)}
               onOpenNewProject={() => setNewProjectModalOpen(true)}
             />
 
@@ -360,6 +429,15 @@ function WorkspaceShell() {
             <VoiceControlBar
               onStartLiveConversation={handleStartLive}
               drawerOpen={agentDrawerOpen}
+              standbySupported={wakeWord.isSupported}
+              standbyEnabled={standbyEnabled}
+              isListeningStandby={wakeWord.isListeningStandby}
+              onToggleStandby={() => setStandbyEnabled((s) => !s)}
+              voiceLockActive={Boolean(voiceProfile && voiceLockEnabled)}
+              hasVoiceProfile={Boolean(voiceProfile)}
+              onOpenVoiceProfile={() => setVoiceProfileModalOpen(true)}
+              rejectedNotice={wakeWord.rejectedNotice}
+              standbyError={wakeWord.standbyError}
             />
           )}
         </>
@@ -380,12 +458,21 @@ function WorkspaceShell() {
         outputLevelRef={geminiLive.outputLevelRef}
         activeContextLabel={activeContextLabel}
         onToggleMute={geminiLive.toggleMute}
-        onEndCall={geminiLive.stopSession}
+        onPauseToStandby={handlePauseToStandby}
+        onEndCall={handleEndLive}
         onRetry={handleStartLive}
         onChangeVoice={geminiLive.changeVoice}
       />
 
       {/* Modals */}
+      <VoiceProfileModal
+        isOpen={voiceProfileModalOpen}
+        onClose={() => setVoiceProfileModalOpen(false)}
+        voiceProfile={voiceProfile}
+        voiceLockEnabled={voiceLockEnabled}
+        onProfileChange={setVoiceProfile}
+        onToggleVoiceLock={handleToggleVoiceLock}
+      />
       <SupabaseConfigModal
         isOpen={supabaseModalOpen}
         onClose={() => setSupabaseModalOpen(false)}
@@ -393,6 +480,11 @@ function WorkspaceShell() {
       <NewClientModal
         isOpen={newClientModalOpen}
         onClose={() => setNewClientModalOpen(false)}
+      />
+      <EditClientModal
+        isOpen={editingClient !== null}
+        client={editingClient}
+        onClose={() => setEditingClient(null)}
       />
       <NewProjectModal
         isOpen={newProjectModalOpen}

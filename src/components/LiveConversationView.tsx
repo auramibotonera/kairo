@@ -6,6 +6,7 @@ import {
   LayoutGrid,
   Mic,
   MicOff,
+  PauseCircle,
   PhoneOff,
   RotateCcw,
 } from 'lucide-react';
@@ -25,6 +26,7 @@ interface LiveConversationViewProps {
   outputLevelRef: React.MutableRefObject<number>;
   activeContextLabel: string;
   onToggleMute: () => void;
+  onPauseToStandby?: () => void;
   onEndCall: () => void;
   onRetry: () => void;
   onChangeVoice: (voice: LiveVoiceName) => void;
@@ -42,7 +44,7 @@ const PHASE_COPY: Record<LivePhase, string> = {
   connecting: 'Conectando voz en vivo...',
   listening: 'Te escucho, habla con naturalidad',
   thinking: 'Consultando y actualizando tu espacio...',
-  speaking: 'Kairo está respondiendo',
+  speaking: 'Aura está respondiendo',
   error: 'Conexión interrumpida',
 };
 
@@ -288,6 +290,7 @@ export function LiveConversationView({
   outputLevelRef,
   activeContextLabel,
   onToggleMute,
+  onPauseToStandby,
   onEndCall,
   onRetry,
   onChangeVoice,
@@ -324,7 +327,7 @@ export function LiveConversationView({
       <header className="relative z-10 flex items-center justify-between gap-4 px-5 py-4 sm:px-8">
         <div className="min-w-0">
           <div className="font-display text-base font-semibold tracking-tight text-slate-900 dark:text-white">
-            Kairo Live
+            Aura Live
           </div>
           {activeContextLabel && (
             <div className="truncate text-xs text-slate-500 dark:text-slate-400">
@@ -336,7 +339,7 @@ export function LiveConversationView({
         <div className="flex items-center gap-2 shrink-0">
           {/* Voice Persona Switcher */}
           <select
-            aria-label="Voz de Kairo"
+            aria-label="Voz de Aura"
             value={voiceName}
             onChange={(e) => onChangeVoice(e.target.value as LiveVoiceName)}
             className="rounded-lg border border-slate-200 bg-white/80 px-2.5 py-1.5 text-xs font-medium text-slate-700 backdrop-blur-xs focus:border-indigo-500 focus:outline-none dark:border-slate-800 dark:bg-slate-900/80 dark:text-slate-200"
@@ -363,6 +366,17 @@ export function LiveConversationView({
               <CaptionsOff className="h-4 w-4" />
             )}
           </button>
+
+          {onPauseToStandby && (
+            <button
+              type="button"
+              onClick={onPauseToStandby}
+              title="Pausar a modo espera para despertar con Oye Aura"
+              className="hidden sm:inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50/90 px-3 py-1.5 text-xs font-medium text-emerald-700 backdrop-blur-xs transition-colors hover:bg-emerald-100 dark:border-emerald-800/70 dark:bg-emerald-950/60 dark:text-emerald-300 dark:hover:bg-emerald-950 whitespace-nowrap shrink-0"
+            >
+              <span>Pausar (Oye Aura)</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -446,6 +460,18 @@ export function LiveConversationView({
             <Mic className="h-6 w-6" />
           )}
         </button>
+
+        {onPauseToStandby && (
+          <button
+            type="button"
+            onClick={onPauseToStandby}
+            aria-label="Pausar y esperar comando Oye Aura"
+            title="Pausar y esperar 'Oye Aura'"
+            className="flex h-14 w-14 items-center justify-center rounded-full border border-emerald-200 bg-emerald-50 text-emerald-700 shadow-md transition-colors hover:bg-emerald-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600 dark:border-emerald-800/70 dark:bg-emerald-950/70 dark:text-emerald-300 dark:hover:bg-emerald-950"
+          >
+            <PauseCircle className="h-6 w-6" />
+          </button>
+        )}
 
         <button
           type="button"

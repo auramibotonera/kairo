@@ -33,12 +33,16 @@ import {
   insertProjectInSupabase,
   insertTaskInSupabase,
   subscribeToSupabaseRealtime,
+  updateClientInSupabase,
   updateProjectInSupabase,
   updateTaskInSupabase,
 } from '../services/workspaceService';
 
 export type RealtimeStatus = 'connected' | 'connecting' | 'error' | 'demo';
 export type AuthStatus = 'checking' | 'authenticated' | 'signed_out' | 'demo';
+
+const DEMO_CHANNEL_NAME = 'kairo-demo-sync-v1';
+const DEMO_STORAGE_KEY = 'kairo_demo_workspace_state_v1';
 
 interface WorkspaceContextValue {
   mode: StorageMode;
@@ -47,6 +51,8 @@ interface WorkspaceContextValue {
   authUser: User | null;
   authSession: Session | null;
   isLoading: boolean;
+  isRefreshing: boolean;
+  lastSyncedAt: string | null;
   errorMessage: string | null;
   clients: Client[];
   projects: Project[];
@@ -66,6 +72,10 @@ interface WorkspaceContextValue {
     company?: string;
     notes?: string;
   }) => Promise<Client>;
+  updateClient: (
+    clientId: string,
+    patch: {name?: string; company?: string; notes?: string},
+  ) => Promise<Client>;
   createProject: (input: {
     client_id: string;
     title: string;
@@ -114,6 +124,35 @@ interface WorkspaceContextValue {
 
 const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
 
+function loadPersistedDemoDataset() {
+  try {
+    const raw = localStorage.getItem(DEMO_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as {
+        clients?: Client[];
+        projects?: Project[];
+        tasks?: Task[];
+        agentLogs?: AgentLog[];
+      };
+      if (
+        Array.isArray(parsed.clients) &&
+        Array.isArray(parsed.projects) &&
+        Array.isArray(parsed.tasks)
+      ) {
+        return {
+          clients: parsed.clients,
+          projects: parsed.projects,
+          tasks: parsed.tasks,
+          agentLogs: Array.isArray(parsed.agentLogs) ? parsed.agentLogs : [],
+        };
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return createInitialDemoDataset();
+}
+
 export function WorkspaceProvider({children}: {children: React.ReactNode}) {
   const initialCreds = getActiveSupabaseCredentials();
   const [mode, setMode] = useState<StorageMode>(
@@ -128,9 +167,13 @@ export function WorkspaceProvider({children}: {children: React.ReactNode}) {
   const [authSession, setAuthSession] = useState<Session | null>(null);
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(Boolean(initialCreds));
+  const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  const demoSeed = useRef(createInitialDemoDataset());
+  const demoSeed = useRef(
+    initialCreds ? createInitialDemoDataset() : loadPersistedDemoDataset(),
+  );
   const [clients, setClients] = useState<Client[]>(
     initialCreds ? [] : demoSeed.current.clients,
   );
@@ -174,6 +217,31 @@ export function WorkspaceProvider({children}: {children: React.ReactNode}) {
     };
   }, [mode, clients, projects, tasks, agentLogs, activeClientId, activeProjectId]);
 
+  const demoChannelRef = useRef<BroadcastChannel | null>(null);
+
+  const publishDemoSync = useCallback(() => {
+    if (stateRef.current.mode !== 'demo') return;
+    const payload = {
+      clients: stateRef.current.clients,
+      projects: stateRef.current.projects,
+      tasks: stateRef.current.tasks,
+      agentLogs: stateRef.current.agentLogs,
+    };
+    try {
+      localStorage.setItem(DEMO_STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // ignore storage quota errors
+    }
+    demoChannelRef.current?.postMessage({type: 'demo_sync', payload});
+    setLastSyncedAt(
+      new Date().toLocaleTimeString('es-ES', {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      }),
+    );
+  }, []);
+
   const clearWorkspaceData = useCallback(() => {
     stateRef.current.clients = [];
     stateRef.current.projects = [];
@@ -215,33 +283,115 @@ export function WorkspaceProvider({children}: {children: React.ReactNode}) {
     [],
   );
 
-  const loadFromSupabase = useCallback(async () => {
-    const supabase = getSupabaseClient();
-    if (!supabase) return;
+  // Demo Mode cross-tab BroadcastChannel sync
+  useEffect(() => {
+    if (mode !== 'demo' || typeof BroadcastChannel === 'undefined') return;
+    const bc = new BroadcastChannel(DEMO_CHANNEL_NAME);
+    demoChannelRef.current = bc;
 
-    try {
-      const data = await fetchSupabaseWorkspaceData(supabase);
-      stateRef.current.clients = data.clients;
-      stateRef.current.projects = data.projects;
-      stateRef.current.tasks = data.tasks;
-      stateRef.current.agentLogs = data.agentLogs;
+    bc.onmessage = (event) => {
+      const msg = event.data as {
+        type?: string;
+        payload?: {
+          clients: Client[];
+          projects: Project[];
+          tasks: Task[];
+          agentLogs: AgentLog[];
+        };
+      };
+      if (msg?.type === 'demo_sync' && msg.payload) {
+        stateRef.current.clients = msg.payload.clients;
+        stateRef.current.projects = msg.payload.projects;
+        stateRef.current.tasks = msg.payload.tasks;
+        stateRef.current.agentLogs = msg.payload.agentLogs;
+        setClients(msg.payload.clients);
+        setProjects(msg.payload.projects);
+        setTasks(msg.payload.tasks);
+        setAgentLogs(msg.payload.agentLogs);
+        reconcileSelection(msg.payload.clients, msg.payload.projects);
+        setLastSyncedAt(
+          new Date().toLocaleTimeString('es-ES', {
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+          }),
+        );
+      }
+    };
 
-      setClients(data.clients);
-      setProjects(data.projects);
-      setTasks(data.tasks);
-      setAgentLogs(data.agentLogs);
-      setErrorMessage(null);
-      reconcileSelection(data.clients, data.projects);
-    } catch (err) {
-      const msg =
-        err instanceof Error
-          ? err.message
-          : 'Error al sincronizar datos desde Supabase.';
-      setErrorMessage(msg);
-    } finally {
-      setIsLoading(false);
+    return () => {
+      bc.close();
+      if (demoChannelRef.current === bc) {
+        demoChannelRef.current = null;
+      }
+    };
+  }, [mode, reconcileSelection]);
+
+  const isFetchingRef = useRef(false);
+  const pendingResyncRef = useRef(false);
+  const debounceTimerRef = useRef<number | null>(null);
+
+  const loadFromSupabase = useCallback(
+    async (showRefreshSpinner = false) => {
+      const supabase = getSupabaseClient();
+      if (!supabase) return;
+
+      if (isFetchingRef.current) {
+        pendingResyncRef.current = true;
+        return;
+      }
+
+      isFetchingRef.current = true;
+      if (showRefreshSpinner) setIsRefreshing(true);
+
+      try {
+        const data = await fetchSupabaseWorkspaceData(supabase);
+        stateRef.current.clients = data.clients;
+        stateRef.current.projects = data.projects;
+        stateRef.current.tasks = data.tasks;
+        stateRef.current.agentLogs = data.agentLogs;
+
+        setClients(data.clients);
+        setProjects(data.projects);
+        setTasks(data.tasks);
+        setAgentLogs(data.agentLogs);
+        setErrorMessage(null);
+        setLastSyncedAt(
+          new Date().toLocaleTimeString('es-ES', {
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+          }),
+        );
+        reconcileSelection(data.clients, data.projects);
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Error al sincronizar datos desde Supabase.';
+        setErrorMessage(msg);
+      } finally {
+        isFetchingRef.current = false;
+        setIsLoading(false);
+        setIsRefreshing(false);
+        if (pendingResyncRef.current) {
+          pendingResyncRef.current = false;
+          void loadFromSupabase(false);
+        }
+      }
+    },
+    [reconcileSelection],
+  );
+
+  const scheduleDebouncedSync = useCallback(() => {
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
     }
-  }, [reconcileSelection]);
+    debounceTimerRef.current = window.setTimeout(() => {
+      debounceTimerRef.current = null;
+      void loadFromSupabase(false);
+    }, 120);
+  }, [loadFromSupabase]);
 
   // 1) Observe Supabase Auth session when in Supabase mode
   useEffect(() => {
@@ -308,7 +458,7 @@ export function WorkspaceProvider({children}: {children: React.ReactNode}) {
     };
   }, [mode, clearWorkspaceData]);
 
-  // 2) Fetch workspace & subscribe to Realtime ONLY when authenticated in Supabase mode
+  // 2) Fetch workspace, subscribe to Postgres + Broadcast Realtime, plus focus & silent fallback polling
   useEffect(() => {
     if (mode !== 'supabase' || authStatus !== 'authenticated' || !authSession) {
       return;
@@ -319,22 +469,44 @@ export function WorkspaceProvider({children}: {children: React.ReactNode}) {
 
     setIsLoading(true);
     void supabase.realtime.setAuth(authSession.access_token);
-    void loadFromSupabase();
+    void loadFromSupabase(false);
 
     const unsubscribe = subscribeToSupabaseRealtime(
       supabase,
       () => {
-        void loadFromSupabase();
+        scheduleDebouncedSync();
       },
       (status) => {
         setRealtimeStatus(status);
       },
     );
 
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        void loadFromSupabase(false);
+      }
+    };
+
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+
+    // Lightweight background safety sync every 5s in case postgres_changes publication is partial
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void loadFromSupabase(false);
+      }
+    }, 5000);
+
     return () => {
       unsubscribe();
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.clearInterval(intervalId);
+      if (debounceTimerRef.current !== null) {
+        window.clearTimeout(debounceTimerRef.current);
+      }
     };
-  }, [mode, authStatus, authSession, loadFromSupabase]);
+  }, [mode, authStatus, authSession, loadFromSupabase, scheduleDebouncedSync]);
 
   const signInWithEmailPassword = useCallback(
     async (
@@ -345,7 +517,8 @@ export function WorkspaceProvider({children}: {children: React.ReactNode}) {
       if (!supabase) {
         return {
           ok: false,
-          error: 'Configura la URL y Anon Key de Supabase antes de iniciar sesión.',
+          error:
+            'Configura la URL y Anon Key de Supabase antes de iniciar sesión.',
         };
       }
 
@@ -505,9 +678,44 @@ export function WorkspaceProvider({children}: {children: React.ReactNode}) {
         : [...stateRef.current.clients, created];
       stateRef.current.clients = nextClients;
       setClients(nextClients);
+      publishDemoSync();
       return created;
     },
-    [],
+    [publishDemoSync],
+  );
+
+  const updateClient = useCallback(
+    async (
+      clientId: string,
+      patch: {name?: string; company?: string; notes?: string},
+    ) => {
+      let updated: Client;
+      if (stateRef.current.mode === 'supabase') {
+        updated = await updateClientInSupabase(clientId, patch);
+      } else {
+        const existing = stateRef.current.clients.find((c) => c.id === clientId);
+        if (!existing) throw new Error('Cliente no encontrado.');
+        updated = {
+          ...existing,
+          name: patch.name !== undefined ? patch.name.trim() : existing.name,
+          company:
+            patch.company !== undefined
+              ? patch.company.trim()
+              : existing.company,
+          notes:
+            patch.notes !== undefined ? patch.notes.trim() : existing.notes,
+        };
+      }
+
+      const nextClients = stateRef.current.clients.map((c) =>
+        c.id === clientId ? updated : c,
+      );
+      stateRef.current.clients = nextClients;
+      setClients(nextClients);
+      publishDemoSync();
+      return updated;
+    },
+    [publishDemoSync],
   );
 
   const createProject = useCallback(
@@ -537,9 +745,10 @@ export function WorkspaceProvider({children}: {children: React.ReactNode}) {
         : [...stateRef.current.projects, created];
       stateRef.current.projects = nextProjects;
       setProjects(nextProjects);
+      publishDemoSync();
       return created;
     },
-    [],
+    [publishDemoSync],
   );
 
   const updateProject = useCallback(
@@ -571,9 +780,10 @@ export function WorkspaceProvider({children}: {children: React.ReactNode}) {
       );
       stateRef.current.projects = nextProjects;
       setProjects(nextProjects);
+      publishDemoSync();
       return updated;
     },
-    [],
+    [publishDemoSync],
   );
 
   const createTask = useCallback(
@@ -621,9 +831,10 @@ export function WorkspaceProvider({children}: {children: React.ReactNode}) {
         : [...stateRef.current.tasks, created];
       stateRef.current.tasks = nextTasks;
       setTasks(nextTasks);
+      publishDemoSync();
       return created;
     },
-    [],
+    [publishDemoSync],
   );
 
   const updateTask = useCallback(
@@ -666,19 +877,24 @@ export function WorkspaceProvider({children}: {children: React.ReactNode}) {
       );
       stateRef.current.tasks = nextTasks;
       setTasks(nextTasks);
+      publishDemoSync();
       return updated;
     },
-    [],
+    [publishDemoSync],
   );
 
-  const deleteTask = useCallback(async (taskId: string) => {
-    if (stateRef.current.mode === 'supabase') {
-      await deleteTaskInSupabase(taskId);
-    }
-    const nextTasks = stateRef.current.tasks.filter((t) => t.id !== taskId);
-    stateRef.current.tasks = nextTasks;
-    setTasks(nextTasks);
-  }, []);
+  const deleteTask = useCallback(
+    async (taskId: string) => {
+      if (stateRef.current.mode === 'supabase') {
+        await deleteTaskInSupabase(taskId);
+      }
+      const nextTasks = stateRef.current.tasks.filter((t) => t.id !== taskId);
+      stateRef.current.tasks = nextTasks;
+      setTasks(nextTasks);
+      publishDemoSync();
+    },
+    [publishDemoSync],
+  );
 
   const logAgentTool = useCallback(
     async (
@@ -704,9 +920,10 @@ export function WorkspaceProvider({children}: {children: React.ReactNode}) {
       const nextLogs = [log, ...stateRef.current.agentLogs].slice(0, 50);
       stateRef.current.agentLogs = nextLogs;
       setAgentLogs(nextLogs);
+      publishDemoSync();
       return log;
     },
-    [],
+    [publishDemoSync],
   );
 
   const connectSupabase = useCallback(async (url: string, anonKey: string) => {
@@ -743,13 +960,38 @@ export function WorkspaceProvider({children}: {children: React.ReactNode}) {
     setActiveProjectIdState(freshDemo.projects[0]?.id ?? null);
     setErrorMessage(null);
     setIsLoading(false);
+    try {
+      localStorage.setItem(DEMO_STORAGE_KEY, JSON.stringify(freshDemo));
+    } catch {
+      // ignore
+    }
   }, []);
 
   const refreshWorkspace = useCallback(async () => {
     if (stateRef.current.mode === 'supabase') {
-      await loadFromSupabase();
+      await loadFromSupabase(true);
+    } else {
+      setIsRefreshing(true);
+      const reloaded = loadPersistedDemoDataset();
+      stateRef.current.clients = reloaded.clients;
+      stateRef.current.projects = reloaded.projects;
+      stateRef.current.tasks = reloaded.tasks;
+      stateRef.current.agentLogs = reloaded.agentLogs;
+      setClients(reloaded.clients);
+      setProjects(reloaded.projects);
+      setTasks(reloaded.tasks);
+      setAgentLogs(reloaded.agentLogs);
+      reconcileSelection(reloaded.clients, reloaded.projects);
+      setLastSyncedAt(
+        new Date().toLocaleTimeString('es-ES', {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        }),
+      );
+      setTimeout(() => setIsRefreshing(false), 250);
     }
-  }, [loadFromSupabase]);
+  }, [loadFromSupabase, reconcileSelection]);
 
   return (
     <WorkspaceContext.Provider
@@ -760,6 +1002,8 @@ export function WorkspaceProvider({children}: {children: React.ReactNode}) {
         authUser,
         authSession,
         isLoading,
+        isRefreshing,
+        lastSyncedAt,
         errorMessage,
         clients,
         projects,
@@ -772,6 +1016,7 @@ export function WorkspaceProvider({children}: {children: React.ReactNode}) {
         navigateUi,
         getLatestSnapshot,
         createClient,
+        updateClient,
         createProject,
         updateProject,
         createTask,

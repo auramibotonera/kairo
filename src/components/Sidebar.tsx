@@ -3,16 +3,19 @@ import {
   Building2,
   Check,
   FolderKanban,
+  Pencil,
   Plus,
   Users,
   X,
 } from 'lucide-react';
 import {useWorkspace} from '../context/WorkspaceContext';
+import type {Client} from '../types/kanban';
 
 interface SidebarProps {
   isOpenMobile: boolean;
   onCloseMobile: () => void;
   onOpenNewClient: () => void;
+  onEditClient: (client: Client) => void;
   onOpenNewProject: () => void;
 }
 
@@ -26,6 +29,7 @@ export function Sidebar({
   isOpenMobile,
   onCloseMobile,
   onOpenNewClient,
+  onEditClient,
   onOpenNewProject,
 }: SidebarProps) {
   const {
@@ -44,27 +48,36 @@ export function Sidebar({
   const activeProject =
     clientProjects.find((p) => p.id === activeProjectId) ?? null;
 
+  const [draftTitle, setDraftTitle] = useState('');
   const [draftDescription, setDraftDescription] = useState('');
   const [draftStatus, setDraftStatus] = useState('active');
   const [isSavingProject, setIsSavingProject] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
 
   useEffect(() => {
+    setDraftTitle(activeProject?.title ?? '');
     setDraftDescription(activeProject?.description ?? '');
     setDraftStatus(activeProject?.status ?? 'active');
     setSavedNotice(false);
-  }, [activeProject?.id, activeProject?.description, activeProject?.status]);
+  }, [
+    activeProject?.id,
+    activeProject?.title,
+    activeProject?.description,
+    activeProject?.status,
+  ]);
 
   const hasDescriptionChanges =
     activeProject !== null &&
-    (draftDescription !== activeProject.description ||
+    (draftTitle.trim() !== activeProject.title ||
+      draftDescription !== activeProject.description ||
       draftStatus !== activeProject.status);
 
   const handleSaveProjectDetails = async () => {
-    if (!activeProject || isSavingProject) return;
+    if (!activeProject || isSavingProject || !draftTitle.trim()) return;
     setIsSavingProject(true);
     try {
       await updateProject(activeProject.id, {
+        title: draftTitle,
         description: draftDescription,
         status: draftStatus,
       });
@@ -129,18 +142,20 @@ export function Sidebar({
               const isSelected = client.id === activeClientId;
               return (
                 <li key={client.id}>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveClientId(client.id);
-                    }}
-                    className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-left transition-colors ${
+                  <div
+                    className={`group flex w-full items-center justify-between rounded-lg px-3 py-2 transition-colors ${
                       isSelected
                         ? 'bg-white text-slate-900 shadow-xs ring-1 ring-slate-200 dark:bg-slate-800 dark:text-slate-50 dark:ring-slate-700'
                         : 'text-slate-700 hover:bg-slate-200/60 dark:text-slate-300 dark:hover:bg-slate-800/60'
                     }`}
                   >
-                    <div className="min-w-0 pr-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveClientId(client.id);
+                      }}
+                      className="min-w-0 flex-1 pr-2 text-left"
+                    >
                       <div className="truncate text-sm font-medium">
                         {client.name}
                       </div>
@@ -150,11 +165,29 @@ export function Sidebar({
                           <span className="truncate">{client.company}</span>
                         </div>
                       )}
+                    </button>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onEditClient(client);
+                        }}
+                        title="Editar cliente o empresa"
+                        aria-label={`Editar ${client.name}`}
+                        className={`rounded p-1 text-slate-400 transition-opacity hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-700 dark:hover:text-slate-200 ${
+                          isSelected
+                            ? 'opacity-100'
+                            : 'opacity-0 group-hover:opacity-100'
+                        }`}
+                      >
+                        <Pencil className="h-3 w-3" />
+                      </button>
+                      <span className="font-mono text-xs text-slate-400 tabular-nums dark:text-slate-500">
+                        {count}
+                      </span>
                     </div>
-                    <span className="shrink-0 font-mono text-xs text-slate-400 tabular-nums dark:text-slate-500">
-                      {count}
-                    </span>
-                  </button>
+                  </div>
                 </li>
               );
             })}
@@ -235,9 +268,25 @@ export function Sidebar({
               })}
             </ul>
 
-            {/* Editable Project Description & Status */}
+            {/* Editable Project Title, Description & Status */}
             {activeProject && (
               <div className="border-t border-slate-200 px-2 pt-3 dark:border-slate-800">
+                <div className="mb-2">
+                  <label
+                    htmlFor="project-title-input"
+                    className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300"
+                  >
+                    Nombre del proyecto
+                  </label>
+                  <input
+                    id="project-title-input"
+                    type="text"
+                    value={draftTitle}
+                    onChange={(e) => setDraftTitle(e.target.value)}
+                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950/60 dark:text-slate-100"
+                  />
+                </div>
+
                 <div className="mb-2 flex items-center justify-between">
                   <label
                     htmlFor="project-description-input"

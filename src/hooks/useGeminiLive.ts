@@ -76,8 +76,12 @@ function base64Pcm16ToFloat32(base64: string): Float32Array {
   return float32;
 }
 
-export function useGeminiLive() {
+export function useGeminiLive(options?: {
+  onPausedToStandby?: () => void;
+}) {
   const workspace = useWorkspace();
+  const onPausedRef = useRef(options?.onPausedToStandby);
+  onPausedRef.current = options?.onPausedToStandby;
 
   const [isActive, setIsActive] = useState(false);
   const [phase, setPhase] = useState<LivePhase>('idle');
@@ -107,6 +111,8 @@ export function useGeminiLive() {
   const rafRef = useRef<number | null>(null);
   const phaseRef = useRef<LivePhase>('idle');
   const isExecutingToolsRef = useRef(false);
+  const pendingPauseRef = useRef(false);
+  const pauseTimerRef = useRef<number | null>(null);
 
   const setPhaseSafe = useCallback((next: LivePhase) => {
     phaseRef.current = next;
@@ -154,6 +160,12 @@ export function useGeminiLive() {
   }, []);
 
   const stopSession = useCallback(() => {
+    if (pauseTimerRef.current !== null) {
+      window.clearTimeout(pauseTimerRef.current);
+      pauseTimerRef.current = null;
+    }
+    pendingPauseRef.current = false;
+
     if (rafRef.current !== null) {
       cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
@@ -206,6 +218,15 @@ export function useGeminiLive() {
     setAiCaption('');
     setActivityLabel('');
   }, [clearAudioPlayback, setPhaseSafe]);
+
+  const schedulePauseToStandby = useCallback(() => {
+    if (!pendingPauseRef.current || pauseTimerRef.current !== null) return;
+    pauseTimerRef.current = window.setTimeout(() => {
+      pauseTimerRef.current = null;
+      stopSession();
+      onPausedRef.current?.();
+    }, 550);
+  }, [stopSession]);
 
   const startLevelMeter = useCallback(() => {
     const inputBuf = new Uint8Array(64);
@@ -277,30 +298,34 @@ export function useGeminiLive() {
         activeSourcesRef.current.delete(source);
         if (
           activeSourcesRef.current.size === 0 &&
-          !isExecutingToolsRef.current &&
-          phaseRef.current === 'speaking'
+          !isExecutingToolsRef.current
         ) {
-          setPhaseSafe('listening');
+          if (pendingPauseRef.current) {
+            schedulePauseToStandby();
+          } else if (phaseRef.current === 'speaking') {
+            setPhaseSafe('listening');
+          }
         }
       };
 
       source.start(startTime);
     },
-    [setPhaseSafe],
+    [schedulePauseToStandby, setPhaseSafe],
   );
 
   const startSession = useCallback(
-    async (selectedVoice?: LiveVoiceName) => {
+    async (startOpts?: {selectedVoice?: LiveVoiceName; greetOnWake?: boolean}) => {
       stopSession();
 
-      const activeVoice = selectedVoice ?? voiceName;
+      const activeVoice = startOpts?.selectedVoice ?? voiceName;
+      const greetOnWake = Boolean(startOpts?.greetOnWake);
       setIsActive(true);
       setPhaseSafe('connecting');
       setErrorMessage(null);
       setLastActionNotice(null);
       setUserCaption('');
       setAiCaption('');
-      setActivityLabel('Conectando micrófono con Kairo Live...');
+      setActivityLabel('Conectando micrófono con Aura Live...');
 
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
@@ -344,6 +369,7 @@ export function useGeminiLive() {
               activeClientId: snapshot.activeContext.activeClientId,
               activeProjectId: snapshot.activeContext.activeProjectId,
               voiceName: activeVoice,
+              greetOnWake,
             }),
           );
         };
@@ -430,7 +456,11 @@ export function useGeminiLive() {
               activeSourcesRef.current.size === 0 &&
               !isExecutingToolsRef.current
             ) {
-              setPhaseSafe('listening');
+              if (pendingPauseRef.current) {
+                schedulePauseToStandby();
+              } else {
+                setPhaseSafe('listening');
+              }
             }
             return;
           }
@@ -446,6 +476,20 @@ export function useGeminiLive() {
             }> = [];
 
             for (const call of msg.calls) {
+              if (call.name === 'pause_voice_session') {
+                pendingPauseRef.current = true;
+                setActivityLabel('Pausando conversación...');
+                responses.push({
+                  id: call.id,
+                  name: call.name,
+                  response: {
+                    ok: true,
+                    summary: 'Sesión pausada en modo de espera.',
+                  },
+                });
+                continue;
+              }
+
               setActivityLabel(
                 TOOL_STATUS_LABELS[call.name] || 'Ejecutando acción...',
               );
@@ -539,7 +583,7 @@ export function useGeminiLive() {
     (nextVoice: LiveVoiceName) => {
       setVoiceName(nextVoice);
       if (isActive) {
-        void startSession(nextVoice);
+        void startSession({selectedVoice: nextVoice});
       }
     },
     [isActive, startSession],

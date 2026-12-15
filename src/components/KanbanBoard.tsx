@@ -10,6 +10,7 @@ import {
   GripVertical,
   Minus,
   Plus,
+  RefreshCw,
   Search,
 } from 'lucide-react';
 import {useWorkspace} from '../context/WorkspaceContext';
@@ -89,6 +90,9 @@ export function KanbanBoard({
     activeClientId,
     activeProjectId,
     isLoading,
+    isRefreshing,
+    lastSyncedAt,
+    refreshWorkspace,
     updateTask,
   } = useWorkspace();
 
@@ -215,6 +219,23 @@ export function KanbanBoard({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => void refreshWorkspace()}
+            disabled={isRefreshing}
+            title={
+              lastSyncedAt
+                ? `Última sincronización: ${lastSyncedAt}`
+                : 'Actualizar tareas, proyectos y clientes'
+            }
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-60 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+          >
+            <RefreshCw
+              className={`h-3.5 w-3.5 ${isRefreshing ? 'animate-spin' : ''}`}
+            />
+            <span>Actualizar</span>
+          </button>
+
           {/* Live Search */}
           <div className="relative">
             <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />

@@ -270,6 +270,26 @@ const mcpFunctionDeclarations: FunctionDeclaration[] = [
   },
 ];
 
+const pauseVoiceDeclaration: FunctionDeclaration = {
+  name: 'pause_voice_session',
+  description:
+    'Pausa la conversación de voz activa y regresa al modo de espera pasiva (standby) hasta que el usuario vuelva a decir "Aura" o "Oye Aura". Úsala siempre que el usuario indique que terminó por ahora, diga "es todo por Aura", "es todo por ahora", "deja así Aura", "tranquila Aura", "terminamos ya" o pida pausar.',
+  parameters: {
+    type: Type.OBJECT,
+    properties: {
+      reason: {
+        type: Type.STRING,
+        description: 'Resumen breve de por qué se pausa la conversación.',
+      },
+    },
+  },
+};
+
+const liveFunctionDeclarations: FunctionDeclaration[] = [
+  ...mcpFunctionDeclarations,
+  pauseVoiceDeclaration,
+];
+
 function buildSystemInstruction(
   activeClientId: string | null,
   activeProjectId: string | null,
@@ -277,7 +297,7 @@ function buildSystemInstruction(
   isLiveVoice = false,
 ): string {
   const base = [
-    'Eres Kairo, un Agente de IA experto en gestión de proyectos Kanban conectado mediante arquitectura MCP (Model Context Protocol).',
+    'Eres Aura, una Agente de IA experta en gestión de proyectos Kanban conectada mediante arquitectura MCP (Model Context Protocol).',
     `Fecha actual del sistema: ${currentDateIso}.`,
     `Contexto activo actual en pantalla -> activeClientId: ${activeClientId ?? 'ninguno'}, activeProjectId: ${activeProjectId ?? 'ninguno'}.`,
     '',
@@ -291,7 +311,8 @@ function buildSystemInstruction(
 
   if (isLiveVoice) {
     base.push(
-      '6. Estás en una conversación de voz continua en vivo (Gemini Live). Responde siempre en español natural, cálido, conversacional y cercano. Mantén tus respuestas ágiles (1 a 3 frases claras), nunca leas UUIDs, corchetes ni sintaxis técnica, y confirma de forma amigable lo que acabas de hacer en el tablero.',
+      '6. Estás en una conversación de voz continua en vivo (Gemini Live) y tu nombre es Aura. Responde siempre en español natural, cálido, conversacional y cercano. Mantén tus respuestas ágiles (1 a 3 frases claras), nunca leas UUIDs, corchetes ni sintaxis técnica, y confirma de forma amigable lo que acabas de hacer en el tablero.',
+      '7. CONTROL DE PAUSA: Si el usuario dice que ya terminó o te pide pausar (ej. "es todo por hoy", "es todo Aura", "deja así Aura", "tranquila Aura", "terminamos ya", "pausa Aura"), despídete de forma muy breve y cálida ("Listo, quedo pendiente. Solo di Oye Aura cuando me necesites") e invoca `pause_voice_session`.',
     );
   } else {
     base.push(
@@ -414,6 +435,7 @@ async function startServer() {
           activeClientId?: string | null;
           activeProjectId?: string | null;
           voiceName?: string;
+          greetOnWake?: boolean;
           responses?: Array<{
             id?: string;
             name?: string;
@@ -438,7 +460,7 @@ async function startServer() {
               },
               inputAudioTranscription: {},
               outputAudioTranscription: {},
-              tools: [{functionDeclarations: mcpFunctionDeclarations}],
+              tools: [{functionDeclarations: liveFunctionDeclarations}],
               systemInstruction: buildSystemInstruction(
                 msg.activeClientId ?? null,
                 msg.activeProjectId ?? null,
@@ -512,6 +534,11 @@ async function startServer() {
 
           if (!isClosing) {
             sendJson(clientWs, {type: 'ready'});
+            if (msg.greetOnWake && liveSession) {
+              liveSession.sendRealtimeInput({
+                text: 'El usuario acaba de llamarte por voz diciendo "Oye Aura". Salúdalo en máximo 5 palabras con calidez (por ejemplo: "¡Aquí estoy! ¿Qué hacemos?") y escúchalo.',
+              });
+            }
           }
           return;
         }
