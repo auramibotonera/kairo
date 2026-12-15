@@ -1,5 +1,6 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {
+  AudioLines,
   Bot,
   CheckCircle2,
   ChevronDown,
@@ -30,6 +31,7 @@ interface AgentDrawerProps {
   onToggleAutoSpeak: () => void;
   isListening: boolean;
   onToggleListening: () => void;
+  onStartLiveMode: () => void;
 }
 
 const EXAMPLE_COMMANDS = [
@@ -141,6 +143,7 @@ export function AgentDrawer({
   onToggleAutoSpeak,
   isListening,
   onToggleListening,
+  onStartLiveMode,
 }: AgentDrawerProps) {
   const {agentLogs} = useWorkspace();
   const [activeTab, setActiveTab] = useState<'chat' | 'logs'>('chat');
@@ -174,6 +177,16 @@ export function AgentDrawer({
         </div>
 
         <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={onStartLiveMode}
+            title="Iniciar conversación de voz continua (Gemini Live)"
+            className="inline-flex items-center gap-1 rounded-lg bg-indigo-50 px-2 py-1 text-[11px] font-medium text-indigo-700 transition-colors hover:bg-indigo-100 dark:bg-indigo-950/60 dark:text-indigo-300 dark:hover:bg-indigo-950"
+          >
+            <AudioLines className="h-3.5 w-3.5" />
+            <span>Live</span>
+          </button>
+
           <button
             type="button"
             onClick={onToggleAutoSpeak}
@@ -255,7 +268,7 @@ export function AgentDrawer({
           <div className="flex-1 space-y-4 overflow-y-auto p-4 custom-scrollbar">
             {messages.length === 0 && !isProcessing ? (
               <div className="space-y-4 py-4">
-                <div className="space-y-1.5">
+                <div className="space-y-2.5">
                   <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                     Control inteligente por texto o voz
                   </h3>
@@ -264,6 +277,14 @@ export function AgentDrawer({
                     ejecutar cambios para evitar duplicados y mantener
                     concordancia total.
                   </p>
+                  <button
+                    type="button"
+                    onClick={onStartLiveMode}
+                    className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-3.5 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-indigo-700"
+                  >
+                    <AudioLines className="h-4 w-4" />
+                    <span>Conversar por voz en vivo</span>
+                  </button>
                 </div>
 
                 <div className="space-y-2">

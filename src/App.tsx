@@ -1,5 +1,6 @@
 import React, {useCallback, useEffect, useState} from 'react';
 import {
+  AudioLines,
   Bot,
   CheckCircle2,
   Database,
@@ -15,6 +16,7 @@ import {Sidebar} from './components/Sidebar';
 import {KanbanBoard} from './components/KanbanBoard';
 import {AgentDrawer} from './components/AgentDrawer';
 import {VoiceControlBar} from './components/VoiceControlBar';
+import {LiveConversationView} from './components/LiveConversationView';
 import {AuthGate} from './components/AuthGate';
 import {
   NewClientModal,
@@ -24,6 +26,7 @@ import {
 } from './components/Modals';
 import {useMcpAgent} from './hooks/useMcpAgent';
 import {useVoiceControl} from './hooks/useVoiceControl';
+import {useGeminiLive} from './hooks/useGeminiLive';
 import type {ColumnStatus, Task} from './types/kanban';
 
 function WorkspaceShell() {
@@ -97,11 +100,23 @@ function WorkspaceShell() {
   const voice = useVoiceControl(handleVoiceTranscript);
   speakRef.current = voice.speak;
 
+  const geminiLive = useGeminiLive();
+
   const activeClient = clients.find((c) => c.id === activeClientId) ?? null;
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? null;
 
   const isWorkspaceUnlocked =
     mode === 'demo' || authStatus === 'authenticated';
+
+  const activeContextLabel = [activeClient?.name, activeProject?.title]
+    .filter(Boolean)
+    .join(' · ');
+
+  const handleStartLive = useCallback(() => {
+    voice.stopSpeaking();
+    voice.stopListening();
+    void geminiLive.startSession();
+  }, [geminiLive, voice]);
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-white text-slate-900 dark:bg-slate-950 dark:text-slate-100">
@@ -157,9 +172,8 @@ function WorkspaceShell() {
           )}
         </div>
 
-        {/* Right: Auth State Indicator, Data Config, Theme Switch, AI Drawer Toggle */}
+        {/* Right: Auth State Indicator, Data Config, Theme Switch, Live Voice & AI Drawer */}
         <div className="flex items-center gap-2.5 shrink-0">
-          {/* Visible Supabase Auth Status */}
           {mode === 'supabase' && (
             <div className="flex items-center gap-2 text-xs whitespace-nowrap shrink-0">
               {authStatus === 'authenticated' && authUser ? (
@@ -174,7 +188,7 @@ function WorkspaceShell() {
                   >
                     ·
                   </span>
-                  <span className="hidden max-w-[170px] truncate text-slate-600 md:inline dark:text-slate-300">
+                  <span className="hidden max-w-[160px] truncate text-slate-600 md:inline dark:text-slate-300">
                     {authUser.email}
                   </span>
                   <button
@@ -202,7 +216,10 @@ function WorkspaceShell() {
 
           {mode === 'supabase' && authStatus === 'authenticated' && (
             <div className="hidden items-center gap-1.5 px-1 text-xs text-slate-500 xl:flex dark:text-slate-400">
-              <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+              <span
+                aria-hidden="true"
+                className="text-slate-300 dark:text-slate-700"
+              >
                 ·
               </span>
               <span>
@@ -242,18 +259,29 @@ function WorkspaceShell() {
           </button>
 
           {isWorkspaceUnlocked && (
-            <button
-              type="button"
-              onClick={() => setAgentDrawerOpen((open) => !open)}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                agentDrawerOpen
-                  ? 'bg-indigo-600 text-white hover:bg-indigo-700'
-                  : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800'
-              }`}
-            >
-              <Bot className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Asistente IA</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={handleStartLive}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-medium text-indigo-700 transition-colors hover:bg-indigo-100 dark:border-indigo-800/70 dark:bg-indigo-950/50 dark:text-indigo-300 dark:hover:bg-indigo-950 whitespace-nowrap shrink-0"
+              >
+                <AudioLines className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Modo Live</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setAgentDrawerOpen((open) => !open)}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  agentDrawerOpen
+                    ? 'bg-indigo-600 text-white hover:bg-indigo-700'
+                    : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800'
+                }`}
+              >
+                <Bot className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Asistente IA</span>
+              </button>
+            </>
           )}
         </div>
       </header>
@@ -324,25 +352,38 @@ function WorkspaceShell() {
               onToggleAutoSpeak={() => voice.setAutoSpeak((v) => !v)}
               isListening={voice.isListening}
               onToggleListening={voice.toggleListening}
+              onStartLiveMode={handleStartLive}
             />
           </div>
 
-          <VoiceControlBar
-            isSupported={voice.isSupported}
-            isListening={voice.isListening}
-            isSpeaking={voice.isSpeaking}
-            isProcessing={isProcessing}
-            locale={voice.locale}
-            onLocaleChange={voice.setLocale}
-            interimTranscript={voice.interimTranscript}
-            voiceError={voice.voiceError}
-            onDismissError={() => voice.setVoiceError(null)}
-            onToggleListening={voice.toggleListening}
-            onStopSpeaking={voice.stopSpeaking}
-            drawerOpen={agentDrawerOpen}
-          />
+          {!geminiLive.isActive && (
+            <VoiceControlBar
+              onStartLiveConversation={handleStartLive}
+              drawerOpen={agentDrawerOpen}
+            />
+          )}
         </>
       )}
+
+      {/* Full-Screen Gemini Live Conversational Voice Face Overlay */}
+      <LiveConversationView
+        isOpen={geminiLive.isActive}
+        phase={geminiLive.phase}
+        isMuted={geminiLive.isMuted}
+        voiceName={geminiLive.voiceName}
+        userCaption={geminiLive.userCaption}
+        aiCaption={geminiLive.aiCaption}
+        activityLabel={geminiLive.activityLabel}
+        lastActionNotice={geminiLive.lastActionNotice}
+        errorMessage={geminiLive.errorMessage}
+        inputLevelRef={geminiLive.inputLevelRef}
+        outputLevelRef={geminiLive.outputLevelRef}
+        activeContextLabel={activeContextLabel}
+        onToggleMute={geminiLive.toggleMute}
+        onEndCall={geminiLive.stopSession}
+        onRetry={handleStartLive}
+        onChangeVoice={geminiLive.changeVoice}
+      />
 
       {/* Modals */}
       <SupabaseConfigModal

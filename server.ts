@@ -1,14 +1,18 @@
 import 'dotenv/config';
 import express from 'express';
 import fs from 'fs';
+import http from 'http';
 import path from 'path';
 import {fileURLToPath} from 'url';
 import {createServer as createViteServer} from 'vite';
+import {WebSocketServer, WebSocket} from 'ws';
 import {
   GoogleGenAI,
+  Modality,
   Type,
   type Content,
   type FunctionDeclaration,
+  type LiveServerMessage,
 } from '@google/genai';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -17,6 +21,7 @@ const __dirname = path.dirname(__filename);
 const PORT = 3000;
 
 let aiClient: GoogleGenAI | null = null;
+let liveAiClient: GoogleGenAI | null = null;
 
 function getAiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -36,6 +41,28 @@ function getAiClient(): GoogleGenAI {
     });
   }
   return aiClient;
+}
+
+// Live API (BidiGenerateContent) requires v1beta at client construction time.
+function getLiveAiClient(): GoogleGenAI {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    throw new Error(
+      'GEMINI_API_KEY no está configurada en el entorno del servidor.',
+    );
+  }
+  if (!liveAiClient) {
+    liveAiClient = new GoogleGenAI({
+      apiKey,
+      apiVersion: 'v1beta',
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+  }
+  return liveAiClient;
 }
 
 const mcpFunctionDeclarations: FunctionDeclaration[] = [
@@ -247,8 +274,9 @@ function buildSystemInstruction(
   activeClientId: string | null,
   activeProjectId: string | null,
   currentDateIso: string,
+  isLiveVoice = false,
 ): string {
-  return [
+  const base = [
     'Eres Kairo, un Agente de IA experto en gestión de proyectos Kanban conectado mediante arquitectura MCP (Model Context Protocol).',
     `Fecha actual del sistema: ${currentDateIso}.`,
     `Contexto activo actual en pantalla -> activeClientId: ${activeClientId ?? 'ninguno'}, activeProjectId: ${activeProjectId ?? 'ninguno'}.`,
@@ -259,8 +287,27 @@ function buildSystemInstruction(
     '3. Mantén coherencia con las tareas previas y usa exclusivamente las columnas válidas: `todo` (Por hacer), `in_progress` (En progreso), `review` (En revisión) y `done` (Completado), y prioridades `low`, `medium`, `high`.',
     '4. Cuando el usuario pida acciones compuestas (por ejemplo: "Abre el proyecto de Juan, agrega la tarea entregar propuesta en prioridad alta y dime qué nos falta por terminar"), encadena las herramientas necesarias en orden lógico: primero `get_workspace_snapshot`, luego `navigate_ui` para abrir el cliente/proyecto, después `create_task` o `move_or_update_task`, y finalmente responde con el resumen completo.',
     '5. Si el usuario pide abrir o actuar sobre un cliente o proyecto que no especifica qué proyecto cuando el cliente tiene varios, prioriza el proyecto activo si pertenece a ese cliente o el proyecto más reciente con estado `active`; si hay ambigüedad real, indícalo claramente.',
-    '6. Responde siempre en español natural, cálido y directo (1 a 4 oraciones claras, sin markdown con asteriscos ni corchetes, pensado para poder leerse en voz alta con fluidez).',
-  ].join('\n');
+  ];
+
+  if (isLiveVoice) {
+    base.push(
+      '6. Estás en una conversación de voz continua en vivo (Gemini Live). Responde siempre en español natural, cálido, conversacional y cercano. Mantén tus respuestas ágiles (1 a 3 frases claras), nunca leas UUIDs, corchetes ni sintaxis técnica, y confirma de forma amigable lo que acabas de hacer en el tablero.',
+    );
+  } else {
+    base.push(
+      '6. Responde siempre en español natural, cálido y directo (1 a 4 oraciones claras, sin markdown con asteriscos ni corchetes, pensado para poder leerse en voz alta con fluidez).',
+    );
+  }
+
+  return base.join('\n');
+}
+
+type LiveSession = Awaited<ReturnType<GoogleGenAI['live']['connect']>>;
+
+function sendJson(ws: WebSocket, payload: Record<string, unknown>) {
+  if (ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify(payload));
+  }
 }
 
 async function startServer() {
@@ -291,6 +338,7 @@ async function startServer() {
             activeClientId ?? null,
             activeProjectId ?? null,
             todayIso,
+            false,
           ),
           tools: [{functionDeclarations: mcpFunctionDeclarations}],
         },
@@ -338,7 +386,183 @@ async function startServer() {
     }
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const httpServer = http.createServer(app);
+  const wss = new WebSocketServer({server: httpServer, path: '/api/live'});
+
+  wss.on('connection', (clientWs) => {
+    let liveSession: LiveSession | null = null;
+    let isClosing = false;
+
+    const cleanupSession = () => {
+      isClosing = true;
+      if (liveSession) {
+        try {
+          liveSession.close();
+        } catch {
+          // ignore close errors
+        }
+        liveSession = null;
+      }
+    };
+
+    clientWs.on('message', async (raw) => {
+      try {
+        const msg = JSON.parse(raw.toString()) as {
+          type?: string;
+          data?: string;
+          text?: string;
+          activeClientId?: string | null;
+          activeProjectId?: string | null;
+          voiceName?: string;
+          responses?: Array<{
+            id?: string;
+            name?: string;
+            response: Record<string, unknown>;
+          }>;
+        };
+
+        if (msg.type === 'start') {
+          if (liveSession) return;
+          const liveAi = getLiveAiClient();
+          const todayIso = new Date().toISOString().slice(0, 10);
+          const voiceName = msg.voiceName || 'Zephyr';
+
+          liveSession = await liveAi.live.connect({
+            model: 'gemini-4-live',
+            config: {
+              responseModalities: [Modality.AUDIO],
+              speechConfig: {
+                voiceConfig: {
+                  prebuiltVoiceConfig: {voiceName},
+                },
+              },
+              inputAudioTranscription: {},
+              outputAudioTranscription: {},
+              tools: [{functionDeclarations: mcpFunctionDeclarations}],
+              systemInstruction: buildSystemInstruction(
+                msg.activeClientId ?? null,
+                msg.activeProjectId ?? null,
+                todayIso,
+                true,
+              ),
+            },
+            callbacks: {
+              onmessage: (message: LiveServerMessage) => {
+                if (isClosing) return;
+
+                const content = message.serverContent;
+                if (content?.interrupted) {
+                  sendJson(clientWs, {type: 'interrupted'});
+                }
+
+                if (content?.inputTranscription?.text) {
+                  sendJson(clientWs, {
+                    type: 'input_transcript',
+                    text: content.inputTranscription.text,
+                  });
+                }
+
+                if (content?.outputTranscription?.text) {
+                  sendJson(clientWs, {
+                    type: 'output_transcript',
+                    text: content.outputTranscription.text,
+                  });
+                }
+
+                for (const part of content?.modelTurn?.parts ?? []) {
+                  if (part.inlineData?.data) {
+                    sendJson(clientWs, {
+                      type: 'audio',
+                      data: part.inlineData.data,
+                    });
+                  }
+                }
+
+                if (content?.turnComplete) {
+                  sendJson(clientWs, {type: 'turn_complete'});
+                }
+
+                const calls = message.toolCall?.functionCalls;
+                if (calls && calls.length > 0) {
+                  sendJson(clientWs, {
+                    type: 'tool_calls',
+                    calls: calls.map((c) => ({
+                      id: c.id,
+                      name: c.name,
+                      args: c.args ?? {},
+                    })),
+                  });
+                }
+              },
+              onerror: (err: ErrorEvent) => {
+                console.error('Gemini Live error:', err);
+                sendJson(clientWs, {
+                  type: 'error',
+                  message:
+                    err?.message || 'Error en la conexión con Gemini Live.',
+                });
+              },
+              onclose: () => {
+                if (!isClosing) {
+                  sendJson(clientWs, {type: 'closed'});
+                }
+              },
+            },
+          });
+
+          if (!isClosing) {
+            sendJson(clientWs, {type: 'ready'});
+          }
+          return;
+        }
+
+        if (msg.type === 'audio' && msg.data && liveSession) {
+          liveSession.sendRealtimeInput({
+            audio: {data: msg.data, mimeType: 'audio/pcm;rate=16000'},
+          });
+          return;
+        }
+
+        if (msg.type === 'text' && msg.text && liveSession) {
+          liveSession.sendRealtimeInput({text: msg.text});
+          return;
+        }
+
+        if (msg.type === 'tool_responses' && msg.responses && liveSession) {
+          liveSession.sendToolResponse({
+            functionResponses: msg.responses,
+          });
+          return;
+        }
+
+        if (msg.type === 'context_update' && liveSession) {
+          const todayIso = new Date().toISOString().slice(0, 10);
+          liveSession.sendContextUpdate({
+            systemInstruction: buildSystemInstruction(
+              msg.activeClientId ?? null,
+              msg.activeProjectId ?? null,
+              todayIso,
+              true,
+            ),
+          });
+        }
+      } catch (err) {
+        console.error('Error en WebSocket /api/live:', err);
+        sendJson(clientWs, {
+          type: 'error',
+          message:
+            err instanceof Error
+              ? err.message
+              : 'Error procesando sesión Gemini Live.',
+        });
+      }
+    });
+
+    clientWs.on('close', cleanupSession);
+    clientWs.on('error', cleanupSession);
+  });
+
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Kairo MCP server listening on http://0.0.0.0:${PORT}`);
   });
 }
