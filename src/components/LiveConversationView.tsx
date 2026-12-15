@@ -9,6 +9,7 @@ import {
   PauseCircle,
   PhoneOff,
   RotateCcw,
+  ShieldCheck,
 } from 'lucide-react';
 import type {LivePhase, LiveVoiceName} from '../hooks/useGeminiLive';
 
@@ -21,6 +22,8 @@ interface LiveConversationViewProps {
   aiCaption: string;
   activityLabel: string;
   lastActionNotice: string | null;
+  externalVoiceNotice?: string | null;
+  voiceGuardEnabled?: boolean;
   errorMessage: string | null;
   inputLevelRef: React.MutableRefObject<number>;
   outputLevelRef: React.MutableRefObject<number>;
@@ -285,6 +288,8 @@ export function LiveConversationView({
   aiCaption,
   activityLabel,
   lastActionNotice,
+  externalVoiceNotice,
+  voiceGuardEnabled,
   errorMessage,
   inputLevelRef,
   outputLevelRef,
@@ -401,6 +406,21 @@ export function LiveConversationView({
         <p className="mt-4 text-sm font-medium text-slate-700 dark:text-slate-200">
           {statusText}
         </p>
+
+        {voiceGuardEnabled && !errorMessage && (
+          <div
+            className={`mt-2 inline-flex items-center gap-1.5 text-[11px] font-medium ${
+              externalVoiceNotice
+                ? 'text-amber-700 dark:text-amber-300'
+                : 'text-emerald-700 dark:text-emerald-400'
+            }`}
+          >
+            <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+            <span>
+              {externalVoiceNotice || 'Solo voz de Antonio activa'}
+            </span>
+          </div>
+        )}
 
         {/* Quiet Live Subtitles */}
         {showCaptions && (aiCaption || userCaption) && !errorMessage && (

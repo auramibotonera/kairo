@@ -2,6 +2,7 @@ import {useCallback, useEffect, useRef, useState} from 'react';
 import {
   compareVoiceToProfile,
   extractSpectralFrame,
+  WAKE_MATCH_THRESHOLD,
   type VoiceProfile,
 } from '../lib/voiceProfile';
 
@@ -30,6 +31,13 @@ export function matchesWakePhrase(rawTranscript: string): boolean {
     return true;
   }
   return false;
+}
+
+interface TimedFrame {
+  bands: number[];
+  centroidHz: number;
+  lowMidRatio: number;
+  ts: number;
 }
 
 export function useWakeWord(options: {
@@ -62,9 +70,8 @@ export function useWakeWord(options: {
   voiceProfileRef.current = voiceProfile;
 
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
-  const recentFramesRef = useRef<Array<{bands: number[]; centroidHz: number}>>(
-    [],
-  );
+  const recentFramesRef = useRef<TimedFrame[]>([]);
+  const samplerActiveRef = useRef(false);
   const lastWakeTsRef = useRef(0);
   const isStoppingRef = useRef(false);
 
@@ -90,6 +97,7 @@ export function useWakeWord(options: {
   useEffect(() => {
     if (!enabled || isLiveActive || !voiceLockEnabled || !voiceProfile) {
       recentFramesRef.current = [];
+      samplerActiveRef.current = false;
       return;
     }
 
@@ -110,6 +118,7 @@ export function useWakeWord(options: {
         analyser.fftSize = 1024;
         const source = ctx.createMediaStreamSource(stream);
         source.connect(analyser);
+        samplerActiveRef.current = true;
 
         const freqBytes = new Uint8Array(analyser.frequencyBinCount);
         intervalId = window.setInterval(() => {
@@ -120,15 +129,21 @@ export function useWakeWord(options: {
             ctx.sampleRate,
             analyser.fftSize,
           );
+          const nowTs = Date.now();
           if (frame.energy > 0.08) {
             recentFramesRef.current = [
-              ...recentFramesRef.current.slice(-24),
-              {bands: frame.bands, centroidHz: frame.centroidHz},
-            ];
+              ...recentFramesRef.current.filter((f) => nowTs - f.ts <= 2400),
+              {
+                bands: frame.bands,
+                centroidHz: frame.centroidHz,
+                lowMidRatio: frame.lowMidRatio,
+                ts: nowTs,
+              },
+            ].slice(-28);
           }
-        }, 65);
+        }, 60);
       } catch {
-        // If acoustic sampler fails, SpeechRecognition still runs cleanly
+        samplerActiveRef.current = false;
       }
     };
 
@@ -136,6 +151,7 @@ export function useWakeWord(options: {
 
     return () => {
       cancelled = true;
+      samplerActiveRef.current = false;
       if (intervalId !== null) window.clearInterval(intervalId);
       if (stream) stream.getTracks().forEach((t) => t.stop());
       if (ctx) void ctx.close();
@@ -181,22 +197,29 @@ export function useWakeWord(options: {
         if (matchesWakePhrase(combined)) {
           lastWakeTsRef.current = now;
 
-          // If "Solo mi voz" acoustic filter is active, compare voice signature
-          if (
-            voiceLockRef.current &&
-            voiceProfileRef.current &&
-            recentFramesRef.current.length >= 3
-          ) {
-            const sim = compareVoiceToProfile(
-              recentFramesRef.current,
-              voiceProfileRef.current,
+          // If "Solo mi voz" acoustic filter is active, compare Antonio's voice signature
+          if (voiceLockRef.current && voiceProfileRef.current) {
+            const freshFrames = recentFramesRef.current.filter(
+              (f) => now - f.ts <= 2400,
             );
-            setLastSimilarity(sim);
-            if (sim < 0.72) {
-              setRejectedNotice(
-                `Voz distinta detectada (${Math.round(sim * 100)}% similitud). Solo respondo a tu voz.`,
+            if (freshFrames.length >= 2) {
+              const sim = compareVoiceToProfile(
+                freshFrames,
+                voiceProfileRef.current,
               );
-              window.setTimeout(() => setRejectedNotice(null), 3000);
+              setLastSimilarity(sim);
+              if (sim < WAKE_MATCH_THRESHOLD) {
+                setRejectedNotice(
+                  `Voz distinta a la de Antonio (${Math.round(sim * 100)}%). Solo respondo al jefe.`,
+                );
+                window.setTimeout(() => setRejectedNotice(null), 3200);
+                return;
+              }
+            } else if (samplerActiveRef.current) {
+              setRejectedNotice(
+                'No pude confirmar tu perfil de voz. Habla un poco más claro, jefe.',
+              );
+              window.setTimeout(() => setRejectedNotice(null), 2600);
               return;
             }
           }

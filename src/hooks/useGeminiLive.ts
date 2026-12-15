@@ -1,6 +1,12 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
 import {useWorkspace} from '../context/WorkspaceContext';
 import {executeMcpTool, type McpToolHandlers} from '../mcp/mcpToolsRegistry';
+import {
+  compareVoiceToProfile,
+  extractSpectralFrame,
+  LIVE_GUARD_THRESHOLD,
+  type VoiceProfile,
+} from '../lib/voiceProfile';
 
 export type LivePhase =
   | 'idle'
@@ -78,10 +84,20 @@ function base64Pcm16ToFloat32(base64: string): Float32Array {
 
 export function useGeminiLive(options?: {
   onPausedToStandby?: () => void;
+  voiceLockEnabled?: boolean;
+  voiceProfile?: VoiceProfile | null;
 }) {
   const workspace = useWorkspace();
   const onPausedRef = useRef(options?.onPausedToStandby);
   onPausedRef.current = options?.onPausedToStandby;
+
+  const voiceLockRef = useRef(Boolean(options?.voiceLockEnabled));
+  voiceLockRef.current = Boolean(options?.voiceLockEnabled);
+
+  const voiceProfileRef = useRef<VoiceProfile | null>(
+    options?.voiceProfile ?? null,
+  );
+  voiceProfileRef.current = options?.voiceProfile ?? null;
 
   const [isActive, setIsActive] = useState(false);
   const [phase, setPhase] = useState<LivePhase>('idle');
@@ -91,6 +107,9 @@ export function useGeminiLive(options?: {
   const [aiCaption, setAiCaption] = useState('');
   const [activityLabel, setActivityLabel] = useState('');
   const [lastActionNotice, setLastActionNotice] = useState<string | null>(null);
+  const [externalVoiceNotice, setExternalVoiceNotice] = useState<string | null>(
+    null,
+  );
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   // Audio level refs (0..1) sampled smoothly by animation loop without React re-renders
@@ -113,10 +132,20 @@ export function useGeminiLive(options?: {
   const isExecutingToolsRef = useRef(false);
   const pendingPauseRef = useRef(false);
   const pauseTimerRef = useRef<number | null>(null);
+  const liveSpeakerFramesRef = useRef<
+    Array<{bands: number[]; centroidHz: number; lowMidRatio: number; ts: number}>
+  >([]);
+  const lastGuardSampleTsRef = useRef(0);
+  const isExternalVoiceBlockedRef = useRef(false);
+  const blockedNoticeTimerRef = useRef<number | null>(null);
 
   const setPhaseSafe = useCallback((next: LivePhase) => {
     phaseRef.current = next;
     setPhase(next);
+    if (next !== 'listening') {
+      liveSpeakerFramesRef.current = [];
+      isExternalVoiceBlockedRef.current = false;
+    }
   }, []);
 
   const handlersRef = useRef<McpToolHandlers>({
@@ -211,12 +240,20 @@ export function useGeminiLive(options?: {
       wsRef.current = null;
     }
 
+    if (blockedNoticeTimerRef.current !== null) {
+      window.clearTimeout(blockedNoticeTimerRef.current);
+      blockedNoticeTimerRef.current = null;
+    }
+    liveSpeakerFramesRef.current = [];
+    isExternalVoiceBlockedRef.current = false;
+
     setIsActive(false);
     setPhaseSafe('idle');
     setIsMuted(false);
     setUserCaption('');
     setAiCaption('');
     setActivityLabel('');
+    setExternalVoiceNotice(null);
   }, [clearAudioPlayback, setPhaseSafe]);
 
   const schedulePauseToStandby = useCallback(() => {
@@ -231,6 +268,7 @@ export function useGeminiLive(options?: {
   const startLevelMeter = useCallback(() => {
     const inputBuf = new Uint8Array(64);
     const outputBuf = new Uint8Array(64);
+    let freqBytes: Uint8Array<ArrayBuffer> | null = null;
 
     const tick = () => {
       if (inputAnalyserRef.current && !isMutedRef.current) {
@@ -242,6 +280,70 @@ export function useGeminiLive(options?: {
         }
         const rms = Math.sqrt(sum / inputBuf.length);
         inputLevelRef.current = Math.min(1, rms * 3.8);
+
+        // Active speaker guard while listening when "Solo mi voz" is enabled
+        if (
+          voiceLockRef.current &&
+          voiceProfileRef.current &&
+          phaseRef.current === 'listening' &&
+          inputCtxRef.current
+        ) {
+          const nowTs = Date.now();
+          if (nowTs - lastGuardSampleTsRef.current >= 60) {
+            lastGuardSampleTsRef.current = nowTs;
+            if (
+              !freqBytes ||
+              freqBytes.length !== inputAnalyserRef.current.frequencyBinCount
+            ) {
+              freqBytes = new Uint8Array(
+                inputAnalyserRef.current.frequencyBinCount,
+              );
+            }
+            inputAnalyserRef.current.getByteFrequencyData(freqBytes);
+            const frame = extractSpectralFrame(
+              freqBytes,
+              inputCtxRef.current.sampleRate,
+              inputAnalyserRef.current.fftSize,
+            );
+
+            if (frame.energy > 0.08) {
+              liveSpeakerFramesRef.current = [
+                ...liveSpeakerFramesRef.current.filter(
+                  (f) => nowTs - f.ts <= 1300,
+                ),
+                {
+                  bands: frame.bands,
+                  centroidHz: frame.centroidHz,
+                  lowMidRatio: frame.lowMidRatio,
+                  ts: nowTs,
+                },
+              ].slice(-18);
+
+              if (liveSpeakerFramesRef.current.length >= 5) {
+                const sim = compareVoiceToProfile(
+                  liveSpeakerFramesRef.current,
+                  voiceProfileRef.current,
+                );
+                if (sim < LIVE_GUARD_THRESHOLD) {
+                  isExternalVoiceBlockedRef.current = true;
+                  setExternalVoiceNotice(
+                    `Voz distinta a la de Antonio (${Math.round(sim * 100)}%) — ignorada`,
+                  );
+                  if (blockedNoticeTimerRef.current !== null) {
+                    window.clearTimeout(blockedNoticeTimerRef.current);
+                  }
+                  blockedNoticeTimerRef.current = window.setTimeout(() => {
+                    isExternalVoiceBlockedRef.current = false;
+                    setExternalVoiceNotice(null);
+                  }, 2000);
+                } else if (sim >= LIVE_GUARD_THRESHOLD + 0.02) {
+                  isExternalVoiceBlockedRef.current = false;
+                  setExternalVoiceNotice(null);
+                }
+              }
+            }
+          }
+        }
       } else {
         inputLevelRef.current = 0;
       }
@@ -347,7 +449,7 @@ export function useGeminiLive(options?: {
         nextStartTimeRef.current = outputCtx.currentTime;
 
         const inputAnalyser = inputCtx.createAnalyser();
-        inputAnalyser.fftSize = 128;
+        inputAnalyser.fftSize = 1024;
         inputAnalyserRef.current = inputAnalyser;
 
         const outputAnalyser = outputCtx.createAnalyser();
@@ -370,6 +472,7 @@ export function useGeminiLive(options?: {
               activeProjectId: snapshot.activeContext.activeProjectId,
               voiceName: activeVoice,
               greetOnWake,
+              localHour: new Date().getHours(),
             }),
           );
         };
@@ -407,6 +510,7 @@ export function useGeminiLive(options?: {
             processor.onaudioprocess = (audioEvent) => {
               if (
                 isMutedRef.current ||
+                isExternalVoiceBlockedRef.current ||
                 !wsRef.current ||
                 wsRef.current.readyState !== WebSocket.OPEN
               ) {
@@ -604,6 +708,8 @@ export function useGeminiLive(options?: {
     aiCaption,
     activityLabel,
     lastActionNotice,
+    externalVoiceNotice,
+    voiceGuardEnabled: Boolean(options?.voiceLockEnabled && options?.voiceProfile),
     errorMessage,
     inputLevelRef,
     outputLevelRef,

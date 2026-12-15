@@ -100,10 +100,10 @@ export function VoiceControlBar({
           onClick={onOpenVoiceProfile}
           title={
             voiceLockActive
-              ? 'Filtro "Solo mi voz" activo — toca para ajustar'
+              ? 'Filtro "Solo voz de Antonio" activo — toca para recalibrar o ajustar'
               : hasVoiceProfile
-                ? 'Perfil de voz guardado (desactivado)'
-                : 'Calibrar "Solo mi voz" para activar Aura solo con tu voz'
+                ? 'Perfil de Antonio guardado (desactivado)'
+                : 'Calibrar "Solo mi voz" para reconocer solo a Antonio'
           }
           className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
             voiceLockActive
@@ -112,7 +112,7 @@ export function VoiceControlBar({
           }`}
         >
           <ShieldCheck className="h-3.5 w-3.5" />
-          <span>{voiceLockActive ? 'Solo mi voz (ON)' : 'Solo mi voz'}</span>
+          <span>{voiceLockActive ? 'Solo Antonio (ON)' : 'Solo mi voz'}</span>
         </button>
       </div>
     </div>

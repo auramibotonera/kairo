@@ -1,5 +1,12 @@
 import React, {useEffect, useRef, useState} from 'react';
-import {CheckCircle2, Mic, ShieldCheck, Trash2, X} from 'lucide-react';
+import {
+  CheckCircle2,
+  Mic,
+  RefreshCw,
+  ShieldCheck,
+  Trash2,
+  X,
+} from 'lucide-react';
 import {
   averageProfiles,
   clearVoiceProfile,
@@ -18,8 +25,8 @@ interface VoiceProfileModalProps {
 }
 
 const CALIBRATION_PROMPTS = [
-  'Oye Aura, abre mi proyecto principal',
-  'Aura, agrega una tarea nueva para mañana',
+  'Oye Aura, soy Antonio, abre mi tablero',
+  'Aura, dime qué tareas tenemos pendientes hoy',
   'Es todo por ahora, gracias Aura',
 ];
 
@@ -32,14 +39,18 @@ export function VoiceProfileModal({
   onToggleVoiceLock,
 }: VoiceProfileModalProps) {
   const [step, setStep] = useState<number>(0);
+  const [isRecalibrating, setIsRecalibrating] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
   const [micLevel, setMicLevel] = useState(0);
   const [error, setError] = useState<string | null>(null);
-  const framesRef = useRef<Array<{bands: number[]; centroidHz: number}>>([]);
+  const framesRef = useRef<
+    Array<{bands: number[]; centroidHz: number; lowMidRatio?: number}>
+  >([]);
 
   useEffect(() => {
     if (!isOpen) {
       setIsRecording(false);
+      setIsRecalibrating(false);
       setStep(0);
       setMicLevel(0);
       setError(null);
@@ -67,7 +78,11 @@ export function VoiceProfileModal({
       source.connect(analyser);
 
       const freqBytes = new Uint8Array(analyser.frequencyBinCount);
-      const stepFrames: Array<{bands: number[]; centroidHz: number}> = [];
+      const stepFrames: Array<{
+        bands: number[];
+        centroidHz: number;
+        lowMidRatio?: number;
+      }> = [];
 
       intervalId = window.setInterval(() => {
         if (!ctx) return;
@@ -79,7 +94,11 @@ export function VoiceProfileModal({
         );
         setMicLevel(Math.min(1, frame.energy * 1.4));
         if (frame.energy > 0.08) {
-          stepFrames.push({bands: frame.bands, centroidHz: frame.centroidHz});
+          stepFrames.push({
+            bands: frame.bands,
+            centroidHz: frame.centroidHz,
+            lowMidRatio: frame.lowMidRatio,
+          });
         }
       }, 60);
 
@@ -109,6 +128,7 @@ export function VoiceProfileModal({
         onToggleVoiceLock(true);
         framesRef.current = [];
         setStep(0);
+        setIsRecalibrating(false);
       }
     } catch {
       if (intervalId !== null) window.clearInterval(intervalId);
@@ -116,7 +136,7 @@ export function VoiceProfileModal({
       if (ctx) void ctx.close();
       setIsRecording(false);
       setMicLevel(0);
-      setError('Permiso de micrófono requerido para calibrar tu voz.');
+      setError('Permiso de micrófono requerido para calibrar la voz de Antonio.');
     }
   };
 
@@ -124,7 +144,11 @@ export function VoiceProfileModal({
     clearVoiceProfile();
     onProfileChange(null);
     onToggleVoiceLock(false);
+    setIsRecalibrating(false);
+    setStep(0);
   };
+
+  const showCalibrationFlow = !voiceProfile || isRecalibrating;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
@@ -136,10 +160,10 @@ export function VoiceProfileModal({
             </div>
             <div>
               <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                Reconocimiento de tu voz (Solo mi voz)
+                Voz exclusiva de Antonio (Solo mi voz)
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Calibración acústica local para el comando “Oye Aura”
+                Filtro acústico en espera (“Oye Aura”) y durante Aura Live
               </p>
             </div>
           </div>
@@ -154,43 +178,56 @@ export function VoiceProfileModal({
         </div>
 
         <div className="mt-4 space-y-4">
-          {/* Honest technical capability explanation */}
           <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs leading-relaxed text-slate-600 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
-            Este perfil guarda tu huella espectral de voz localmente en el
-            navegador para filtrar voces con timbre distinto cuando dices{' '}
+            Aura guarda tu huella espectral de voz localmente en este navegador
+            para bloquear voces con timbre distinto tanto al decir{' '}
             <strong className="text-slate-800 dark:text-slate-200">
               “Oye Aura”
-            </strong>
-            . Es un filtro acústico práctico (no biometría criptográfica: voces
-            muy similares o ruido fuerte pueden requerir recalibrar o usar un
-            servicio dedicado de speaker-embeddings).
+            </strong>{' '}
+            como durante una sesión en vivo. (Filtro acústico local en el
+            navegador; si hay voces casi idénticas o mucho ruido, conviene
+            recalibrar en un ambiente tranquilo).
           </div>
 
-          {voiceProfile ? (
+          {!showCalibrationFlow && voiceProfile ? (
             <div className="space-y-3 rounded-xl border border-emerald-200 bg-emerald-50/50 p-4 dark:border-emerald-900/60 dark:bg-emerald-950/20">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
                   <CheckCircle2 className="h-4 w-4" />
-                  <span>Perfil de voz calibrado</span>
+                  <span>Perfil de Antonio calibrado</span>
                 </div>
-                <button
-                  type="button"
-                  onClick={handleClear}
-                  className="inline-flex items-center gap-1 text-xs font-medium text-rose-600 hover:underline dark:text-rose-400"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  <span>Borrar perfil</span>
-                </button>
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      framesRef.current = [];
+                      setStep(0);
+                      setError(null);
+                      setIsRecalibrating(true);
+                    }}
+                    className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:underline dark:text-indigo-400"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    <span>Recalibrar</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleClear}
+                    className="inline-flex items-center gap-1 text-xs font-medium text-rose-600 hover:underline dark:text-rose-400"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>Borrar</span>
+                  </button>
+                </div>
               </div>
 
               <div className="flex items-center justify-between pt-1">
                 <div>
                   <div className="text-xs font-medium text-slate-800 dark:text-slate-200">
-                    Activar filtro “Solo mi voz”
+                    Reconocer solo la voz de Antonio
                   </div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Aura ignorará activaciones cuyo espectro no coincida con tu
-                    voz.
+                    Ignora activaciones y audio en vivo de otras personas.
                   </div>
                 </div>
                 <button
@@ -221,7 +258,6 @@ export function VoiceProfileModal({
                 “{CALIBRATION_PROMPTS[step]}”
               </p>
 
-              {/* Live volume meter */}
               <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
                 <div
                   className="h-full bg-indigo-600 transition-all duration-75"
@@ -235,23 +271,39 @@ export function VoiceProfileModal({
                 </p>
               )}
 
-              <button
-                type="button"
-                disabled={isRecording}
-                onClick={() => void recordPhraseSample()}
-                className={`inline-flex w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-semibold text-white transition-colors ${
-                  isRecording
-                    ? 'bg-rose-600'
-                    : 'bg-indigo-600 hover:bg-indigo-700'
-                }`}
-              >
-                <Mic className="h-4 w-4" />
-                <span>
-                  {isRecording
-                    ? 'Grabando frase... habla ahora'
-                    : 'Grabar frase de calibración'}
-                </span>
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={isRecording}
+                  onClick={() => void recordPhraseSample()}
+                  className={`inline-flex flex-1 items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-semibold text-white transition-colors ${
+                    isRecording
+                      ? 'bg-rose-600'
+                      : 'bg-indigo-600 hover:bg-indigo-700'
+                  }`}
+                >
+                  <Mic className="h-4 w-4" />
+                  <span>
+                    {isRecording
+                      ? 'Grabando a Antonio... habla ahora'
+                      : 'Grabar frase de calibración'}
+                  </span>
+                </button>
+                {isRecalibrating && (
+                  <button
+                    type="button"
+                    disabled={isRecording}
+                    onClick={() => {
+                      setIsRecalibrating(false);
+                      setStep(0);
+                      framesRef.current = [];
+                    }}
+                    className="rounded-xl border border-slate-200 px-3 py-2.5 text-xs font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                  >
+                    Cancelar
+                  </button>
+                )}
+              </div>
             </div>
           )}
         </div>

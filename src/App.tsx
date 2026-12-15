@@ -129,6 +129,8 @@ function WorkspaceShell() {
     onPausedToStandby: () => {
       setStandbyEnabled(true);
     },
+    voiceLockEnabled,
+    voiceProfile,
   });
 
   const activeClient = clients.find((c) => c.id === activeClientId) ?? null;
@@ -453,6 +455,8 @@ function WorkspaceShell() {
         aiCaption={geminiLive.aiCaption}
         activityLabel={geminiLive.activityLabel}
         lastActionNotice={geminiLive.lastActionNotice}
+        externalVoiceNotice={geminiLive.externalVoiceNotice}
+        voiceGuardEnabled={geminiLive.voiceGuardEnabled}
         errorMessage={geminiLive.errorMessage}
         inputLevelRef={geminiLive.inputLevelRef}
         outputLevelRef={geminiLive.outputLevelRef}

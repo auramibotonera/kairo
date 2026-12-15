@@ -109,6 +109,7 @@ export function useMcpAgent(onAssistantReply?: (replyText: string) => void) {
               contents: turnContents,
               activeClientId: snapshotBeforeStep.activeContext.activeClientId,
               activeProjectId: snapshotBeforeStep.activeContext.activeProjectId,
+              localHour: new Date().getHours(),
             }),
           });
 
